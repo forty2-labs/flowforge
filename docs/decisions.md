@@ -193,6 +193,39 @@ the end of the relevant section.
   there; reset staging when it drifts from `main`. If the Preview variables
   ever point at production again, pull requests migrate production.
 
+### A content type's fields are one JSON schema, checked by shared code
+
+- **What:** a content type stores `{ version, titleField, fields }` as JSON.
+  `fields` is an ordered list; each field has a `type` (short text, long
+  text, rich text, slug, number, money, date, yes or no, select,
+  multi-select, media, reference, SEO), an `apiId`, a label, `required`,
+  optional help text, and only the options its type allows. Entry values
+  are a JSON object keyed by `apiId`. The types and both checks,
+  `validateContentTypeSchema` and `validateEntryValues`, live in
+  [content-schema.ts](../packages/types/src/content-schema.ts), so the API
+  enforces exactly what the generated editor checks while typing. The
+  package stays free of dependencies: the checks are hand-written rather
+  than zod, because class-validator cannot express a list of differently
+  shaped fields and the web app should not need a second schema library.
+- **Two kinds of problem:** a *shape* issue (a number where text belongs, a
+  key for a field that does not exist) is refused even for a draft. A *rule*
+  issue (empty required field, too long, a choice that was removed) still
+  saves the draft and only blocks publishing, as the Entries API requires.
+- **One identifier per field:** `apiId` is both the key in entry data and
+  the name in the delivery API, and it cannot change once the type has
+  entries, like the content type's own API ID. Labels change freely. Money
+  is stored as an integer amount in minor units with its currency, so sums
+  are exact and a later change of the field's currency flags old values
+  instead of silently relabelling them. Rich text is Tiptap's JSON, never
+  HTML. Media and references store IDs; the API checks that they exist.
+- **Cost:** renaming an `apiId` after entries exist needs a data migration
+  we have not built. A type change on a model with entries (the migration
+  check in Field management) has to be written per pair of types. The
+  `version` key leaves room for a later format, which would need a
+  converter. Rich-text nodes are checked for structure, not for which node
+  types the editor supports, so the renderer must ignore unknown nodes.
+  Localized fields are not part of the format yet.
+
 ## Interface
 
 ### Colours are CSS variables first
