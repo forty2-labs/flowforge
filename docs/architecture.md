@@ -80,6 +80,10 @@ The tables:
 | Invitation | Email, role, expiry and a hash of the invite token |
 | PasswordReset | A hash of a reset link's token, its expiry and whether it was used |
 | EmailVerification | A hash of a confirmation link's token and its expiry |
+| ContentType | A workspace's schema for entries: name, fixed API ID and its fields as JSON |
+| Entry | One piece of content: its draft, its published snapshot and its status |
+| EntryReference | A reference field's link from one entry to another, from the draft or the published snapshot |
+| MediaAsset | A library file's metadata: where it is stored, its type, size, dimensions, alt text and tags |
 
 ## Loading boundaries in the web app
 

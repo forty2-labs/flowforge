@@ -15,6 +15,29 @@ enum Role {
   VIEWER
 }
 
+// Same values as ENTRY_STATUSES in packages/types/src/entry-status.ts, which
+// decides every change between them.
+enum EntryStatus {
+  DRAFT
+  CHANGED
+  PUBLISHED
+  ARCHIVED
+}
+
+// Lower case to match MEDIA_KINDS in packages/types/src/content-schema.ts,
+// so a stored kind is the shared type without conversion.
+enum MediaKind {
+  image
+  video
+  audio
+  document
+}
+
+enum ReferenceSource {
+  DRAFT
+  PUBLISHED
+}
+
 enum InvitationStatus {
   PENDING
   ACCEPTED
@@ -38,6 +61,10 @@ model User {
   emailVerifications EmailVerification[]
   identities         AuthIdentity[]
   invitations        Invitation[]        @relation("InvitedBy")
+  entriesCreated     Entry[]             @relation("EntryCreatedBy")
+  entriesUpdated     Entry[]             @relation("EntryUpdatedBy")
+  entriesPublished   Entry[]             @relation("EntryPublishedBy")
+  mediaUploaded      MediaAsset[]
 }
 
 model Session {
@@ -59,8 +86,11 @@ model Workspace {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  memberships Membership[]
-  invitations Invitation[]
+  memberships  Membership[]
+  invitations  Invitation[]
+  contentTypes ContentType[]
+  entries      Entry[]
+  mediaAssets  MediaAsset[]
 }
 
 model Membership {
@@ -138,4 +168,119 @@ model Invitation {
   invitedBy User      @relation("InvitedBy", fields: [invitedById], references: [id])
 
   @@index([workspaceId, status])
+}
+
+// A schema for entries. `schema` is a ContentTypeSchema from
+// packages/types/src/content-schema.ts, checked by validateContentTypeSchema
+// before every write. See "A content type's fields are one JSON schema" in
+// docs/decisions.md.
+model ContentType {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  // Generated from the name. Fixed once the type has entries.
+  apiId       String
+  description String   @default("")
+  schema      Json
+  // Created with the workspace. Fields can be added, but the type can't be deleted.
+  builtIn     Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  entries   Entry[]
+
+  @@unique([workspaceId, apiId])
+}
+
+// One row per entry, holding both its draft and its published snapshot. See
+// "An entry keeps its draft and its published snapshot in one row" in
+// docs/decisions.md. Only the API's entry service writes `status`, through
+// nextEntryStatus().
+model Entry {
+  id            String      @id @default(cuid())
+  workspaceId   String
+  contentTypeId String
+  // Values keyed by field apiId. Written by every autosave.
+  draft         Json        @default("{}")
+  // Null until first published, and again after unpublishing or archiving.
+  published     Json?
+  status        EntryStatus @default(DRAFT)
+  // Raised by one on every draft save. A save names the revision it started
+  // from, and the API answers 409 if it is no longer current.
+  revision      Int         @default(0)
+  // Copied from the draft on every save, for lists, search and sorting.
+  title         String      @default("")
+  // Null when the content type has no slug field.
+  slug          String?
+  createdById   String
+  updatedById   String
+  publishedById String?
+  createdAt     DateTime    @default(now())
+  // When the draft last changed. Set by the entry service, not @updatedAt,
+  // so archiving or publishing does not move an entry up the list.
+  updatedAt     DateTime    @default(now())
+  publishedAt   DateTime?
+  archivedAt    DateTime?
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  // NoAction, not Restrict: deleting a content type with entries is refused,
+  // but deleting the workspace still removes both in one statement.
+  contentType ContentType @relation(fields: [contentTypeId], references: [id], onDelete: NoAction)
+  createdBy   User        @relation("EntryCreatedBy", fields: [createdById], references: [id])
+  updatedBy   User        @relation("EntryUpdatedBy", fields: [updatedById], references: [id])
+  publishedBy User?       @relation("EntryPublishedBy", fields: [publishedById], references: [id])
+
+  referencesFrom EntryReference[] @relation("ReferenceFrom")
+  referencesTo   EntryReference[] @relation("ReferenceTo")
+
+  @@unique([workspaceId, slug])
+  @@index([workspaceId, status, updatedAt])
+  @@index([workspaceId, contentTypeId, updatedAt])
+  @@index([workspaceId, createdById])
+}
+
+// A file in the workspace's media library. Storage-neutral: `storageKey`
+// names the object in whichever store FLO-5 picks.
+model MediaAsset {
+  id           String    @id @default(cuid())
+  workspaceId  String
+  storageKey   String    @unique
+  fileName     String
+  mimeType     String
+  kind         MediaKind
+  sizeBytes    Int
+  // Null for files without pixels, such as PDFs.
+  width        Int?
+  height       Int?
+  altText      String    @default("")
+  tags         String[]  @default([])
+  uploadedById String
+  createdAt    DateTime  @default(now())
+  // Changes when the file is replaced; the ID and every use of it stay.
+  updatedAt    DateTime  @updatedAt
+
+  workspace  Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  uploadedBy User      @relation(fields: [uploadedById], references: [id])
+
+  @@index([workspaceId, kind, createdAt])
+  @@index([tags], type: Gin)
+}
+
+// One reference field value pointing from one entry to another, rewritten on
+// each save of the source. Draft and published references are kept apart, and
+// both block deleting the target. Phase 2 writes only DRAFT rows.
+model EntryReference {
+  fromEntryId String
+  toEntryId   String
+  // apiId of the reference field holding the link.
+  fieldApiId  String
+  source      ReferenceSource
+
+  from Entry @relation("ReferenceFrom", fields: [fromEntryId], references: [id], onDelete: Cascade)
+  // NoAction: an entry that is still referenced can't be deleted.
+  to   Entry @relation("ReferenceTo", fields: [toEntryId], references: [id], onDelete: NoAction)
+
+  @@id([fromEntryId, source, fieldApiId, toEntryId])
+  @@index([toEntryId])
 }
