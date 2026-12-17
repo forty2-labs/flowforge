@@ -275,6 +275,37 @@ the end of the relevant section.
   published entry's old slug is free for reuse until phase 4 decides on
   redirects. Scheduled publishing and localized entries are not covered.
 
+### The database enforces the content model's own rules
+
+- **What:** the phase 2 migration adds `ContentType`, `Entry`,
+  `EntryReference` and `MediaAsset`
+  ([schema.prisma](../apps/api/prisma/schema.prisma)). Beyond what the
+  services check, Postgres itself refuses four things: deleting a content
+  type that has entries, deleting an entry another entry still references,
+  a `status` that disagrees with `published` (a check constraint: only
+  `PUBLISHED` and `CHANGED` keep a snapshot), and two entries with the same
+  slug in a workspace. Deleting a workspace still removes all of it, because
+  the two blocking keys are `NO ACTION`, which Postgres checks at the end of
+  the statement, rather than `RESTRICT`, which would stop the cascade.
+- **Why:** a "used in N places" count or a live-site read that trusts a
+  broken row is worse than a refused write. The services still check first,
+  so a person sees a clear message instead of a database error.
+- **References:** one row per link, keyed by source entry, `DRAFT` or
+  `PUBLISHED`, field and target. Saving an entry rewrites its own rows, and
+  "used in N places" is a count on the indexed target column.
+- **Media:** `MediaAsset` names its file by `storageKey` only, so choosing
+  the store (FLO-5) needs no schema change. `kind` uses the lower-case
+  values of `MEDIA_KINDS` so a stored kind is the shared type.
+- **RLS:** the migration turns Row Level Security on for the four tables
+  itself, like `PasswordReset`, instead of relying only on Supabase's
+  event trigger.
+- **Cost:** the check constraint and RLS are hand-written SQL at the end of
+  the migration; Prisma does not know about them, so changing them needs
+  another hand-edited migration. Which media files an entry uses is not
+  recorded yet: blocking the delete of a file in use (FLO-20) needs its own
+  table, like `EntryReference`. Built-in content types exist as a flag, but
+  nothing creates them yet.
+
 ## Interface
 
 ### Colours are CSS variables first

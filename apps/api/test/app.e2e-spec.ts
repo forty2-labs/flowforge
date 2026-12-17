@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { starterSchema } from '@flowforge/types';
 import { decodeJwt, SignJWT } from 'jose';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
@@ -36,7 +37,7 @@ describe('Foundations (e2e)', () => {
 
   beforeEach(async () => {
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "AuthIdentity", "EmailVerification", "PasswordReset", "Invitation", "Membership", "Session", "Workspace", "User" CASCADE',
+      'TRUNCATE "EntryReference", "Entry", "ContentType", "MediaAsset", "AuthIdentity", "EmailVerification", "PasswordReset", "Invitation", "Membership", "Session", "Workspace", "User" CASCADE',
     );
     supabaseUsers.clear();
   });
@@ -612,6 +613,87 @@ describe('Foundations (e2e)', () => {
       });
       await google(passwordOnly).expect(401);
       expect(await prisma.user.count()).toBe(0);
+    });
+  });
+
+  // Rules the database enforces on its own, so no service can get them wrong.
+  describe('content model tables', () => {
+    const seed = async () => {
+      const user = await prisma.user.create({ data: { email: 'maya@northstar.studio', name: 'Maya' } });
+      const workspace = await prisma.workspace.create({ data: { name: 'Northstar', slug: 'northstar' } });
+      const contentType = await prisma.contentType.create({
+        data: {
+          workspaceId: workspace.id,
+          name: 'Article',
+          apiId: 'article',
+          schema: starterSchema() as object,
+        },
+      });
+      const entry = (slug: string) =>
+        prisma.entry.create({
+          data: {
+            workspaceId: workspace.id,
+            contentTypeId: contentType.id,
+            slug,
+            createdById: user.id,
+            updatedById: user.id,
+          },
+        });
+      return { user, workspace, contentType, entry };
+    };
+
+    it('refuses to delete a content type that has entries', async () => {
+      const { contentType, entry } = await seed();
+      await entry('first');
+      await expect(prisma.contentType.delete({ where: { id: contentType.id } })).rejects.toThrow();
+    });
+
+    it('refuses to delete an entry that is still referenced, but not the one referring', async () => {
+      const { entry } = await seed();
+      const [from, to] = [await entry('from'), await entry('to')];
+      await prisma.entryReference.create({
+        data: { fromEntryId: from.id, toEntryId: to.id, fieldApiId: 'related', source: 'DRAFT' },
+      });
+      await expect(prisma.entry.delete({ where: { id: to.id } })).rejects.toThrow();
+      await prisma.entry.delete({ where: { id: from.id } });
+      expect(await prisma.entryReference.count()).toBe(0);
+    });
+
+    it('keeps the published snapshot in step with the status', async () => {
+      const { entry } = await seed();
+      const { id } = await entry('first');
+      await expect(prisma.entry.update({ where: { id }, data: { status: 'PUBLISHED' } })).rejects.toThrow();
+      await expect(prisma.entry.update({ where: { id }, data: { published: {} } })).rejects.toThrow();
+      await prisma.entry.update({ where: { id }, data: { status: 'PUBLISHED', published: { title: 'Hi' } } });
+    });
+
+    it('keeps slugs unique within a workspace', async () => {
+      const { entry } = await seed();
+      await entry('first');
+      await expect(entry('first')).rejects.toThrow();
+    });
+
+    it('removes everything when the workspace is deleted', async () => {
+      const { user, workspace, entry } = await seed();
+      const [from, to] = [await entry('from'), await entry('to')];
+      await prisma.entryReference.create({
+        data: { fromEntryId: from.id, toEntryId: to.id, fieldApiId: 'related', source: 'DRAFT' },
+      });
+      await prisma.mediaAsset.create({
+        data: {
+          workspaceId: workspace.id,
+          storageKey: 'northstar/cover.jpg',
+          fileName: 'cover.jpg',
+          mimeType: 'image/jpeg',
+          kind: 'image',
+          sizeBytes: 1024,
+          uploadedById: user.id,
+        },
+      });
+      await prisma.workspace.delete({ where: { id: workspace.id } });
+      expect(await prisma.contentType.count()).toBe(0);
+      expect(await prisma.entry.count()).toBe(0);
+      expect(await prisma.mediaAsset.count()).toBe(0);
     });
   });
 });
