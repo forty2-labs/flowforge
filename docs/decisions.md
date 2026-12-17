@@ -226,6 +226,55 @@ the end of the relevant section.
   types the editor supports, so the renderer must ignore unknown nodes.
   Localized fields are not part of the format yet.
 
+### An entry keeps its draft and its published snapshot in one row
+
+- **What:** the `Entry` table, built in phase 2 but already shaped for
+  phase 4 publishing:
+
+  | Column | Holds |
+  | --- | --- |
+  | `id`, `workspaceId`, `contentTypeId` | Identity. Deleting a content type that has entries is refused. |
+  | `draft` | `jsonb`, never null (`{}` to start). The working copy, written by every autosave. |
+  | `published` | `jsonb`, null until first published. The snapshot the live site and delivery API read. |
+  | `status` | `DRAFT`, `CHANGED` (published, then edited), `PUBLISHED` or `ARCHIVED`. |
+  | `revision` | Integer, raised by one on every draft save. |
+  | `title`, `slug` | Copied from the draft on save, for lists, search, sorting and slug uniqueness. |
+  | `createdById`, `updatedById`, `publishedById` | Users. The creator is the owner that Authors are limited to. |
+  | `createdAt`, `updatedAt`, `publishedAt`, `archivedAt` | `updatedAt` is when the draft last changed. |
+
+  Phase 2 writes only `draft`. Publishing (phase 4) copies `draft` into
+  `published` in the same update that sets `status`, so the live copy is
+  never half-written. Which status follows which action is defined once in
+  [entry-status.ts](../packages/types/src/entry-status.ts):
+  editing a published entry makes it `CHANGED`, unpublishing clears
+  `published`, and archiving clears it too, so restoring gives a draft and
+  nothing reappears on the live site by surprise. The live site reads
+  entries whose status is `PUBLISHED` or `CHANGED`.
+- **Why one row, not a row per state:** an entry keeps one ID whether it is
+  draft or live, so references, pages and links point at one thing, and
+  "used in N places" counts one row. Publishing is one atomic update. The
+  content list filters on an indexed `status` column instead of comparing
+  JSON. The status is stored rather than worked out from the two columns
+  for the same reason, and only the API's entry service writes it.
+- **Autosave conflicts:** a save sends the `revision` it started from; if
+  someone else saved since, the API answers 409 instead of overwriting their
+  work. This is what lets autosave failure handling (FLO-31) say "Not
+  saved" honestly.
+- **Phase 4 adds tables, not columns:** history and rollback go in an
+  append-only `EntryVersion` table (a copy of each published snapshot), and
+  releases get their own tables. `EntryReference` rows record whether they
+  come from the draft or the published snapshot; phase 2 writes only draft
+  references, and both count when blocking a delete.
+- **Cost:** every row carries two copies of the content once published, and
+  `title` and `slug` duplicate the draft, so the API must update them in the
+  same write. A published snapshot was valid for the schema at the time;
+  after fields change, the renderer must ignore keys it does not know and
+  treat missing ones as empty. Saving a published entry marks it `CHANGED`
+  even if the edit is undone, because comparing JSON on every autosave is
+  not worth it. The slug is unique among drafts in a workspace, so a
+  published entry's old slug is free for reuse until phase 4 decides on
+  redirects. Scheduled publishing and localized entries are not covered.
+
 ## Interface
 
 ### Colours are CSS variables first
